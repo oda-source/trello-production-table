@@ -1,9 +1,10 @@
 <!doctype html>
-<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>制作カード一覧</title><link rel="stylesheet" href="table.css"></head><body>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>制作カード一覧</title><link rel="stylesheet" href="table.css?v=1.1.0"></head><body>
 <main id="app">
   <div class="toolbar">
     <label class="search"><span class="sr-only">カード名・管理番号検索</span><input id="search" type="search" placeholder="カード名・管理番号を検索" maxlength="150" autocomplete="off"></label>
     <label class="list-filter"><span class="sr-only">リスト絞り込み</span><select id="list"><option value="">すべてのリスト</option></select></label>
+    <label class="assignee-filter"><span class="sr-only">担当者絞り込み</span><select id="assignee" title="緑色の名前付きラベルから担当者を抽出（件数は制作カード全体）"><option value="">すべての担当者</option></select></label>
     <div class="sort" aria-label="並べ替え順"><button type="button" id="asc" aria-pressed="true">昇順 ↑</button><button type="button" id="desc" aria-pressed="false">降順 ↓</button></div>
     <button type="button" id="refresh" title="カード一覧を再取得">↻ 更新</button>
   </div>
@@ -13,8 +14,8 @@
     <table><thead><tr><th id="name-head" scope="col" aria-sort="ascending"><button id="name-sort" type="button">カード名 <span id="arrow">↑</span></button></th><th scope="col">リスト</th><th scope="col">ラベル</th><th scope="col">メンバー</th><th scope="col">期限</th><th scope="col" class="other-tab"><span class="sr-only">別タブ</span></th></tr></thead><tbody id="rows"></tbody></table>
     <p id="empty" hidden>該当する制作カードはありません。</p>
   </div>
-  <footer>除外：外出・休み・出張・件名・校了日・内容確認 <span id="version">v1.0.0</span></footer>
+  <footer>除外：外出・休み・出張・件名・校了日・内容確認 <span id="version">v1.1.0</span></footer>
 </main>
 <dialog id="demo-card"><form method="dialog"><header><strong>カード詳細（プレビュー）</strong><button aria-label="閉じる">×</button></header><h2 id="demo-title"></h2><p>実際のTrello内では通常のカードが開きます。</p><button>カードを閉じる</button></form></dialog>
-<script src="https://p.trellocdn.com/power-up.min.js"></script><script src="core.js"></script><script src="table.js"></script>
+<script src="https://p.trellocdn.com/power-up.min.js"></script><script src="core.js?v=1.1.0"></script><script src="table.js?v=1.1.0"></script>
 </body></html>

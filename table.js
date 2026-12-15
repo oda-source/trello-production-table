@@ -65,6 +65,24 @@
     if (state.list && !lists.some(l => l.id === state.list)) state.list = '';
     sel.value = state.list;
   }
+  function labelMap() {
+    return new Map((board.labels || []).filter(l => l && typeof l === 'object').map(l => [l.id,l]));
+  }
+  function fillAssignees() {
+    const sel = $('assignee');
+    const {options, unassigned} = P.assigneeOptions(cards, labelMap());
+    const frag = document.createDocumentFragment();
+    const all = el('option', '', 'すべての担当者'); all.value = ''; frag.append(all);
+    for (const item of options) {
+      const o = el('option', '', `${item.name}（${item.count}件）`); o.value = item.value; frag.append(o);
+    }
+    const none = el('option', '', `担当者未設定（${unassigned}件）`); none.value = P.UNASSIGNED; frag.append(none);
+    // Keep a selected name even when its last card was relabelled or archived.
+    if (state.assignee && state.assignee !== P.UNASSIGNED && !options.some(o => o.value === state.assignee)) {
+      const o = el('option', '', `${state.assignee.replace(/^name:/,'')}（0件）`); o.value = state.assignee; frag.append(o);
+    }
+    sel.replaceChildren(frag); sel.value = state.assignee;
+  }
   function cardURL(c) {
     try { const u = new URL(c.url || `https://trello.com/c/${encodeURIComponent(c.shortLink || '')}`); return u.protocol === 'https:' && u.hostname === 'trello.com' && /^\/c\/[a-zA-Z0-9]+(?:\/|$)/.test(u.pathname) ? u.href : ''; }
     catch (_) { return ''; }
@@ -101,8 +119,8 @@
     const position = restoreScroll === null ? $('scroll').scrollTop : restoreScroll;
     const listNames = new Map(lists.map(l => [l.id,l.name]));
     const members = new Map((board.members || []).filter(m => m && typeof m === 'object').map(m => [m.id,m]));
-    const labels = new Map((board.labels || []).filter(l => l && typeof l === 'object').map(l => [l.id,l]));
-    const result = P.selectCards(cards,state);
+    const labels = labelMap();
+    const result = P.selectCards(cards,state,P.DEFAULT_EXCLUSIONS,labels);
     const frag = document.createDocumentFragment();
     for (const c of result.rows) {
       const row = el('tr');
@@ -139,11 +157,12 @@
   $('name-sort').addEventListener('click',()=>setOrder(state.order==='asc'?'desc':'asc'));
   $('search').addEventListener('input',e=>{state.search=e.target.value; render(0); scheduleSave();});
   $('list').addEventListener('change',e=>{state.list=e.target.value;render(0);scheduleSave();});
+  $('assignee').addEventListener('change',e=>{state.assignee=e.target.value;render(0);scheduleSave();});
   $('scroll').addEventListener('scroll',scheduleSave,{passive:true});
   window.addEventListener('pagehide',()=>{ if(ready){state.scrollTop=$('scroll').scrollTop;writeLocal();} });
   const previewData = () => ({board:{id:'demo',name:'サンプル（実データではありません）',members:[]},lists:[{id:'a',name:'制作中'},{id:'b',name:'校了🎉'},{id:'c',name:'共有事項'}],cards:[
     '12/2PM外出','12/14休み','12/2-4出張','件名','校了日','hhms→内容確認','4K960AA_サンプルA','4K588AA_サンプルB','4K552AA_サンプルC','2K181AA_サンプルD','4K257XX_サンプルE','6K865_サンプルF','4K9AA_サンプルG','4K10AA_サンプルH','表紙_A4','ウラ表紙_A4','挨拶状_A4','QR添付カード','桜特集ページ扉_A3'
-  ].map((name,i)=>({id:`demo${i}`,name,idList:i<6?'c':i%2?'a':'b',closed:false,labels:i>5?[{name:'制作',color:'blue'}]:[],members:i>5?[{fullName:'担当者A'}]:[],due:i===7?'2027-01-05T03:00:00Z':null,dueComplete:false}))});
+  ].map((name,i)=>({id:`demo${i}`,name,idList:i<6?'c':i%2?'a':'b',closed:false,labels:i>5?[{name:'制作',color:'blue'},{name:'顧客名（例）',color:'black'},...(i%5===0?[]:[{name:['sample-a','sample-b','sample-c','sample-d','sample-e'][i%5],color:'green'}]),...(i%3===0?[{name:'sample-a',color:'green_light'}]:[])]:[],members:i>5?[{fullName:'担当者A'}]:[],due:i===7?'2027-01-05T03:00:00Z':null,dueComplete:false}))});
   async function refresh() {
     if (refreshing) { queued=true; return; }
     refreshing=true; $('refresh').disabled=true;
@@ -157,7 +176,7 @@
       board=data.board||{}; lists=Array.isArray(data.lists)?data.lists:[]; cards=Array.isArray(data.cards)?data.cards:[];
       if (first) await restore();
       const position=first?state.scrollTop:$('scroll').scrollTop;
-      fillLists(); render(position); first=false; theme();
+      fillLists(); fillAssignees(); render(position); first=false; theme();
       notice(preview?'プレビュー：架空データで操作を確認できます。':'');
     } catch (_) {
       notice('Trelloから一覧を取得できませんでした。対象ボードのPower-Upから開き、更新ボタンで再試行してください。');

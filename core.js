@@ -18,14 +18,53 @@
       order: v.order === 'desc' ? 'desc' : 'asc',
       search: typeof v.search === 'string' ? v.search.slice(0, 150) : '',
       list: typeof v.list === 'string' ? v.list.slice(0, 100) : '',
+      assignee: typeof v.assignee === 'string' ? v.assignee.slice(0, 200) : '',
       scrollTop: Number.isFinite(v.scrollTop) ? Math.max(0, v.scrollTop) : 0
     };
   }
-  function selectCards(cards, state, terms = DEFAULT_EXCLUSIONS) {
+  const UNASSIGNED = '@unassigned';
+  function resolveLabel(value, byId = new Map()) {
+    return typeof value === 'string' ? byId.get(value) || {} : value || {};
+  }
+  function assignees(card, byId = new Map()) {
+    const names = new Map();
+    for (const value of (card.labels || [])) {
+      const label = resolveLabel(value, byId);
+      const name = String(label.name || '').trim();
+      const color = String(label.color || '').toLowerCase();
+      if (name && /^(?:green(?:_(?:light|dark))?|(?:light|dark)_green)$/.test(color)) {
+        const key = 'name:' + normalize(name);
+        if (!names.has(key)) names.set(key, name);
+      }
+    }
+    return names;
+  }
+  function activeCards(cards, terms = DEFAULT_EXCLUSIONS) {
+    return (cards || []).filter(c => c && c.id && !c.closed && !excluded(c.name, terms));
+  }
+  function assigneeOptions(cards, byId = new Map(), terms = DEFAULT_EXCLUSIONS) {
+    const options = new Map();
+    let unassigned = 0;
+    for (const card of activeCards(cards, terms)) {
+      const names = assignees(card, byId);
+      if (!names.size) unassigned++;
+      for (const [value, name] of names) {
+        if (!options.has(value)) options.set(value, {value, name, count: 0});
+        options.get(value).count++;
+      }
+    }
+    return {options: [...options.values()].sort((a,b) => collator.compare(a.name,b.name)), unassigned};
+  }
+  function selectCards(cards, state, terms = DEFAULT_EXCLUSIONS, byId = new Map()) {
     const s = sanitizeState(state);
     const queries = normalize(s.search).split(/\s+/).filter(Boolean);
-    const active = (cards || []).filter(c => c && c.id && !c.closed && !excluded(c.name, terms));
-    const rows = active.filter(c => (!s.list || c.idList === s.list) && queries.every(q => normalize(c.name).includes(q)));
+    const active = activeCards(cards, terms);
+    const rows = active.filter(c => {
+      if ((s.list && c.idList !== s.list) || !queries.every(q => normalize(c.name).includes(q))) return false;
+      if (!s.assignee) return true;
+      const names = assignees(c, byId);
+      return s.assignee === UNASSIGNED ? !names.size : names.has(s.assignee);
+    });
     rows.sort((a, b) => (s.order === 'desc' ? -1 : 1) * (collator.compare(a.name || '', b.name || '') || collator.compare(a.id, b.id)));
     return { rows, excludedCount: (cards || []).filter(c => c && !c.closed && excluded(c.name, terms)).length, productionCount: active.length };
   }
@@ -35,5 +74,5 @@
     if (!Number.isFinite(d.getTime())) return '—';
     return new Intl.DateTimeFormat('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
   }
-  return { DEFAULT_EXCLUSIONS, normalize, excluded, sanitizeState, selectCards, formatDue };
+  return { DEFAULT_EXCLUSIONS, UNASSIGNED, normalize, excluded, sanitizeState, resolveLabel, assignees, assigneeOptions, selectCards, formatDue };
 });
