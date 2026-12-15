@@ -26,43 +26,60 @@
   function resolveLabel(value, byId = new Map()) {
     return typeof value === 'string' ? byId.get(value) || {} : value || {};
   }
-  function assignees(card, byId = new Map()) {
+  // The personal lists are the authoritative roster.  Only matching Japanese
+  // honorific labels identify the same person on cards in other lists.
+  function personKey(value, suffix) {
+    const text = normalize(value);
+    if (!text.endsWith(suffix)) return '';
+    const base = text.slice(0, -suffix.length).trim();
+    return base ? 'person:' + base : '';
+  }
+  function assigneeRoster(lists = []) {
+    const people = new Map(), listKeys = new Map();
+    for (const list of lists || []) {
+      if (!list || !list.id || list.closed) continue;
+      const name = String(list.name || '').trim();
+      const key = personKey(name, 'さま');
+      if (!key) continue;
+      if (!people.has(key)) people.set(key, {value: key, name, count: 0});
+      listKeys.set(list.id, key);
+    }
+    return {people, listKeys};
+  }
+  function assignees(card, byId = new Map(), roster = assigneeRoster()) {
     const names = new Map();
+    const add = key => {
+      if (key && roster.people.has(key)) names.set(key, roster.people.get(key).name);
+    };
+    add(roster.listKeys.get(card.idList));
     for (const value of (card.labels || [])) {
       const label = resolveLabel(value, byId);
-      const name = String(label.name || '').trim();
-      const color = String(label.color || '').toLowerCase();
-      if (name && /^(?:green(?:_(?:light|dark))?|(?:light|dark)_green)$/.test(color)) {
-        const key = 'name:' + normalize(name);
-        if (!names.has(key)) names.set(key, name);
-      }
+      add(personKey(label.name, '様'));
     }
     return names;
   }
   function activeCards(cards, terms = DEFAULT_EXCLUSIONS) {
     return (cards || []).filter(c => c && c.id && !c.closed && !excluded(c.name, terms));
   }
-  function assigneeOptions(cards, byId = new Map(), terms = DEFAULT_EXCLUSIONS) {
-    const options = new Map();
+  function assigneeOptions(cards, byId = new Map(), terms = DEFAULT_EXCLUSIONS, lists = []) {
+    const roster = assigneeRoster(lists);
     let unassigned = 0;
     for (const card of activeCards(cards, terms)) {
-      const names = assignees(card, byId);
+      const names = assignees(card, byId, roster);
       if (!names.size) unassigned++;
-      for (const [value, name] of names) {
-        if (!options.has(value)) options.set(value, {value, name, count: 0});
-        options.get(value).count++;
-      }
+      for (const key of names.keys()) roster.people.get(key).count++;
     }
-    return {options: [...options.values()].sort((a,b) => collator.compare(a.name,b.name)), unassigned};
+    return {options: [...roster.people.values()].sort((a,b) => collator.compare(a.name,b.name)), unassigned};
   }
-  function selectCards(cards, state, terms = DEFAULT_EXCLUSIONS, byId = new Map()) {
+  function selectCards(cards, state, terms = DEFAULT_EXCLUSIONS, byId = new Map(), lists = []) {
     const s = sanitizeState(state);
     const queries = normalize(s.search).split(/\s+/).filter(Boolean);
     const active = activeCards(cards, terms);
+    const roster = assigneeRoster(lists);
     const rows = active.filter(c => {
       if ((s.list && c.idList !== s.list) || !queries.every(q => normalize(c.name).includes(q))) return false;
       if (!s.assignee) return true;
-      const names = assignees(c, byId);
+      const names = assignees(c, byId, roster);
       return s.assignee === UNASSIGNED ? !names.size : names.has(s.assignee);
     });
     rows.sort((a, b) => (s.order === 'desc' ? -1 : 1) * (collator.compare(a.name || '', b.name || '') || collator.compare(a.id, b.id)));
@@ -74,5 +91,5 @@
     if (!Number.isFinite(d.getTime())) return '—';
     return new Intl.DateTimeFormat('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(d);
   }
-  return { DEFAULT_EXCLUSIONS, UNASSIGNED, normalize, excluded, sanitizeState, resolveLabel, assignees, assigneeOptions, selectCards, formatDue };
+  return { DEFAULT_EXCLUSIONS, UNASSIGNED, normalize, excluded, sanitizeState, resolveLabel, assigneeRoster, assignees, assigneeOptions, selectCards, formatDue };
 });

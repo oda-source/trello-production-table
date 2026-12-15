@@ -70,16 +70,17 @@
   }
   function fillAssignees() {
     const sel = $('assignee');
-    const {options, unassigned} = P.assigneeOptions(cards, labelMap());
+    const {options, unassigned} = P.assigneeOptions(cards, labelMap(), P.DEFAULT_EXCLUSIONS, lists);
     const frag = document.createDocumentFragment();
     const all = el('option', '', 'すべての担当者'); all.value = ''; frag.append(all);
     for (const item of options) {
       const o = el('option', '', `${item.name}（${item.count}件）`); o.value = item.value; frag.append(o);
     }
     const none = el('option', '', `担当者未設定（${unassigned}件）`); none.value = P.UNASSIGNED; frag.append(none);
-    // Keep a selected name even when its last card was relabelled or archived.
+    // Reset obsolete selections (including the v1.1 alphabetic labels).
+    // A valid personal list remains selectable even if it has zero cards.
     if (state.assignee && state.assignee !== P.UNASSIGNED && !options.some(o => o.value === state.assignee)) {
-      const o = el('option', '', `${state.assignee.replace(/^name:/,'')}（0件）`); o.value = state.assignee; frag.append(o);
+      state.assignee = '';
     }
     sel.replaceChildren(frag); sel.value = state.assignee;
   }
@@ -120,7 +121,7 @@
     const listNames = new Map(lists.map(l => [l.id,l.name]));
     const members = new Map((board.members || []).filter(m => m && typeof m === 'object').map(m => [m.id,m]));
     const labels = labelMap();
-    const result = P.selectCards(cards,state,P.DEFAULT_EXCLUSIONS,labels);
+    const result = P.selectCards(cards,state,P.DEFAULT_EXCLUSIONS,labels,lists);
     const frag = document.createDocumentFragment();
     for (const c of result.rows) {
       const row = el('tr');
@@ -160,9 +161,9 @@
   $('assignee').addEventListener('change',e=>{state.assignee=e.target.value;render(0);scheduleSave();});
   $('scroll').addEventListener('scroll',scheduleSave,{passive:true});
   window.addEventListener('pagehide',()=>{ if(ready){state.scrollTop=$('scroll').scrollTop;writeLocal();} });
-  const previewData = () => ({board:{id:'demo',name:'サンプル（実データではありません）',members:[]},lists:[{id:'a',name:'制作中'},{id:'b',name:'校了🎉'},{id:'c',name:'共有事項'}],cards:[
+  const previewData = () => ({board:{id:'demo',name:'サンプル（実データではありません）',members:[]},lists:[{id:'a',name:'制作中'},{id:'b',name:'校了🎉'},{id:'c',name:'共有事項'},{id:'p1',name:'佐藤さま'},{id:'p2',name:'田中さま'},{id:'p3',name:'鈴木さま'},{id:'p4',name:'山田さま'}],cards:[
     '12/2PM外出','12/14休み','12/2-4出張','件名','校了日','hhms→内容確認','4K960AA_サンプルA','4K588AA_サンプルB','4K552AA_サンプルC','2K181AA_サンプルD','4K257XX_サンプルE','6K865_サンプルF','4K9AA_サンプルG','4K10AA_サンプルH','表紙_A4','ウラ表紙_A4','挨拶状_A4','QR添付カード','桜特集ページ扉_A3'
-  ].map((name,i)=>({id:`demo${i}`,name,idList:i<6?'c':i%2?'a':'b',closed:false,labels:i>5?[{name:'制作',color:'blue'},{name:'顧客名（例）',color:'black'},...(i%5===0?[]:[{name:['sample-a','sample-b','sample-c','sample-d','sample-e'][i%5],color:'green'}]),...(i%3===0?[{name:'sample-a',color:'green_light'}]:[])]:[],members:i>5?[{fullName:'担当者A'}]:[],due:i===7?'2027-01-05T03:00:00Z':null,dueComplete:false}))});
+  ].map((name,i)=>({id:`demo${i}`,name,idList:i<6?'c':i===6?'p1':i===7?'p2':i%2?'a':'b',closed:false,labels:i>5?[{name:'制作',color:'blue'},{name:'sample-a',color:'green'},...(i%5===0||i===6?[]:[{name:['佐藤様','田中様','鈴木様'][i%3],color:'black'}]),...(i===9?[{name:'佐藤様',color:'black'}]:[])]:[],members:i>5?[{fullName:'担当者A'}]:[],due:i===7?'2027-01-05T03:00:00Z':null,dueComplete:false}))});
   async function refresh() {
     if (refreshing) { queued=true; return; }
     refreshing=true; $('refresh').disabled=true;
