@@ -13,9 +13,10 @@
   const keyStores=[];
   try {keyStores.push(window.localStorage);}catch(_){}
   try {keyStores.push(window.sessionStorage);}catch(_){}
-  const appKey=R.readKey(keyStores);
+  let appKey=R.readKey(keyStores);
   const t = !preview && window.TrelloPowerUp ? window.TrelloPowerUp.iframe(appKey?{appKey,appName:'制作カード一覧'}:{}) : null;
   let restClient=null, sessionToken='', restMessage='', restNeedsAuth=!!appKey, authBusy=false, restColorCount=0, restMatched=0;
+  let authLoaded=false, authPersistence='', storedMember='';
   const bounded=(work,ms=7000)=>new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(new Error('timeout')),ms);
     Promise.resolve(work).then(v=>{clearTimeout(timer);resolve(v);},e=>{clearTimeout(timer);reject(e);});
@@ -82,63 +83,138 @@
   function labelMap() {
     return new Map((board.labels || []).filter(l => l && typeof l === 'object').map(l => [l.id,l]));
   }
+  function memberId() {
+    try {const m=t?.getContext()?.member;return typeof m==='string'?m:m?.id||'';}catch(_){return '';}
+  }
   function refreshRestControls() {
     $('rest-settings').hidden=preview||!t;
-    $('rest-auth').hidden=preview||!appKey||!restNeedsAuth;
-    $('rest-auth').disabled=authBusy||!restClient;
-    $('rest-status').textContent=preview?'':restMessage || (!appKey?'REST未設定':'REST接続確認中');
+    $('rest-auth').hidden=preview||!appKey||(!restNeedsAuth&&!!sessionToken);
+    $('rest-auth').disabled=authBusy||!ready;
+    $('rest-status').textContent=preview?'':(restMessage||(!appKey?'REST未設定':'REST接続確認中'))+(authPersistence?'｜'+authPersistence:'');
+  }
+  async function clearPrivateAuth() {
+    if(!t||!memberId())return false;
+    try {
+      await bounded(t.remove('member','private',R.AUTH_RECORD));
+      const value=await bounded(t.get('member','private',R.AUTH_RECORD,null));
+      return !value;
+    }catch(_){return false;}
+  }
+  async function readPrivateAuth() {
+    if(authLoaded)return;
+    authLoaded=true;
+    const member=memberId();if(!t||!member)return;
+    try {
+      const record=R.authRecord(await bounded(t.get('member','private',R.AUTH_RECORD,null)),appKey,member);
+      if(record){
+        appKey=record.key;sessionToken=record.token;storedMember=member;authPersistence='本人専用保存済み';
+        R.saveKey(appKey,keyStores);
+      }
+    }catch(_){}
+  }
+  async function persistToken(token) {
+    const member=memberId();
+    const record={key:appKey,token,member};
+    if(!member)return false;
+    try {
+      await bounded(t.set('member','private',R.AUTH_RECORD,record));
+      const saved=R.authRecord(await bounded(t.get('member','private',R.AUTH_RECORD,null)),appKey,member);
+      if(saved?.token===token){storedMember=member;authPersistence='本人専用保存済み';return true;}
+    }catch(_){}
+    authPersistence='今回のみ有効（非公開保存を確認できません）';
+    return false;
   }
   $('rest-settings').addEventListener('click',()=>{
     $('rest-key').value=appKey; $('rest-setting-message').textContent=''; $('rest-dialog').showModal();
   });
   $('rest-close').addEventListener('click',()=>$('rest-dialog').close());
-  $('rest-save').addEventListener('click',()=>{
+  $('rest-save').addEventListener('click',async()=>{
     const key=$('rest-key').value.trim();
-    if(!R.validKey(key)) { $('rest-setting-message').textContent='32桁のAPIキーを入力してください。';return; }
+    if(!R.validKey(key)) { $('rest-setting-message').textContent='32文字のAPIキーを入力してください。';return; }
     if(!R.saveKey(key,keyStores)) {$('rest-setting-message').textContent='ブラウザの保存が許可されていないため、設定できませんでした。';return;}
+    if(key!==appKey&&appKey){await clearPrivateAuth();if(restClient)try{await bounded(restClient.clearToken());}catch(_){}}
     saveNow().finally(()=>window.location.reload());
   });
   $('rest-reset').addEventListener('click',async()=>{
-    if(restClient) {try{await restClient.clearToken();}catch(_){}}
+    const cleared=await clearPrivateAuth();
+    if(!cleared){$('rest-setting-message').textContent='非公開の認証保存を解除できませんでした。Trelloのアカウント設定からPower-Upの許可を取り消してください。';return;}
+    if(restClient) {try{await bounded(restClient.clearToken());}catch(_){}}
     sessionToken='';R.removeKey(keyStores);await saveNow();window.location.reload();
   });
   $('rest-auth').addEventListener('click',()=>{
-    if(!restClient||authBusy)return;
-    authBusy=true;restMessage='Trelloの認証画面を確認してください。';refreshRestControls();
-    // Begin the consent popup directly inside the real user click.
-    let result;
-    try {result=restClient.authorize({scope:'read',expiration:'never'});}
-    catch(_){result=Promise.reject(new Error('authorization'));}
-    Promise.resolve(result).then(async token=>{
-      if(typeof token==='string'&&token)sessionToken=token;
-      if(!sessionToken) sessionToken=await restClient.getToken()||'';
-      if(!sessionToken)throw new Error('no token');
-      restNeedsAuth=false;restMessage='REST認証済み・色情報取得中';await refresh();
-    }).catch(()=>{restNeedsAuth=true;restMessage='認証が完了しませんでした。許可されたオリジンとポップアップを確認してください。';})
-      .finally(()=>{authBusy=false;refreshRestControls();});
+    if(!appKey||!ready||authBusy)return;
+    // No SDK popup callback: the user receives the token from Trello's
+    // official authorization page and pastes it only into the masked field.
+    $('token-issue').href=R.authorizeURL(appKey);
+    $('rest-token').value='';$('token-message').textContent='';
+    $('token-dialog').showModal();
   });
+  $('token-close').addEventListener('click',()=>{
+    $('rest-token').value='';$('token-dialog').close();
+  });
+  $('token-dialog').addEventListener('close',()=>$('rest-token').value='');
+  $('token-save').addEventListener('click',async()=>{
+    if(authBusy)return;
+    const token=$('rest-token').value.trim();
+    if(!R.validToken(token)){$('token-message').textContent='Trelloの認証画面に表示された長いトークンを入力してください。';return;}
+    if(token===appKey){$('token-message').textContent='APIキーではなく、Trelloの許可後に発行されたトークンを入力してください。';return;}
+    const b=board.id, member=memberId();
+    authBusy=true;$('token-save').disabled=true;$('token-message').textContent='本人確認・ボード接続中…';refreshRestControls();
+    try {
+      await R.validateMember(member,appKey,token);
+      const remote=await R.fetchCovers(b,appKey,token);
+      if(board.id!==b||memberId()!==member)throw new Error('context changed');
+      sessionToken=token;storedMember=member;restNeedsAuth=false;
+      $('rest-token').value='';
+      const saved=await persistToken(token);
+      if(board.id!==b||memberId()!==member){sessionToken='';storedMember='';throw new Error('context changed');}
+      $('token-dialog').close();
+      restMessage='REST認証済み';
+      applyRestResult({board,lists,cards:liveCards,sources},remote);
+      cards=P.mergeCoverColors(liveCards,snapshot);
+      fillAssignees();render();showColorStatus();
+      // Read back from the API again on the next regular refresh.
+      if(!saved)notice('色情報は取得できましたが、Trelloの本人専用保存を確認できません。現在の一覧のみ有効です。');
+    }catch(e){$('token-message').textContent=R.errorMessage(e);restNeedsAuth=true;}
+    finally{authBusy=false;$('token-save').disabled=false;refreshRestControls();}
+  });
+  function applyRestResult(data,remote) {
+    const ids=new Set((data.cards||[]).map(c=>c.id));
+    const matched=remote.filter(c=>ids.has(c.id));
+    restMatched=matched.length;restColorCount=matched.filter(c=>P.coverColor(c)).length;
+    const merged=R.mergeAuthoritative(data.cards,matched);
+    restMessage='REST取得 '+restColorCount+'色 / '+restMatched+'カード';
+    if(!restMatched&&data.cards?.length)restMessage+='（cover項目なし）';
+    const newSources=[...(data.sources||[]),'REST /board/cards'];
+    liveCards=merged;sources=newSources;
+    return {...data,cards:merged,sources:newSources};
+  }
   async function getRestColors(data) {
     restMatched=0;restColorCount=0;
+    await readPrivateAuth();
+    const member=memberId();
+    if(storedMember&&storedMember!==member){sessionToken='';storedMember='';authPersistence='';authLoaded=false;await readPrivateAuth();}
     if(!appKey) {restMessage='REST未設定';return data;}
-    const client=restClient||await restInit;
-    if(!client) {restNeedsAuth=true;restMessage='RESTクライアント初期化失敗。APIキーを確認してください。';return data;}
     let token=sessionToken;
-    if(!token) {try{token=await bounded(client.getToken());}catch(_){}}
-    if(!token) {restNeedsAuth=true;restMessage='REST未認証：色取得を許可してください。';return data;}
+    // Migrate an already-working V1.5 token, if the SDK can return one.
+    if(!token) {
+      const client=restClient||await restInit;
+      if(client)try{token=await bounded(client.getToken());}catch(_){}
+    }
+    if(!R.validToken(token)||token===appKey){restNeedsAuth=true;restMessage='REST未認証：「認証を完了」でトークンを登録';return data;}
     try {
+      if(!sessionToken){
+        await R.validateMember(member,appKey,token);
+      }
       const remote=await R.fetchCovers(data.board.id,appKey,token);
-      const ids=new Set((data.cards||[]).map(c=>c.id));
-      const matched=remote.filter(c=>ids.has(c.id));
-      restMatched=matched.length;
-      restColorCount=matched.filter(c=>P.coverColor(c)).length;
-      const merged=R.mergeAuthoritative(data.cards,matched);
+      if(!sessionToken){sessionToken=token;storedMember=member;await persistToken(token);}
       restNeedsAuth=false;
-      restMessage='REST取得 '+restColorCount+'色 / '+restMatched+'カード';
-      if(!restMatched&&data.cards?.length)restMessage+='（対象カードのcover項目を取得できません）';
-      return {...data,cards:merged,sources:[...(data.sources||[]),'REST /board/cards']};
+      return applyRestResult(data,remote);
     }catch(e){
-      restNeedsAuth=e?.status===401||e?.status===403;
-      if(e?.status===401)sessionToken='';
+      restNeedsAuth=e?.status===401||e?.status===403||e?.code==='member-mismatch';
+      if(e?.status===401||e?.code==='member-mismatch'){
+        sessionToken='';storedMember='';authPersistence='';await clearPrivateAuth();
+      }
       restMessage=R.errorMessage(e);return data;
     }
   }
@@ -147,7 +223,7 @@
     const live=P.colorStats(liveCards,lists,labelMap());
     const palette={pink:'ピンク',yellow:'黄色',lime:'黄緑',blue:'青',black:'灰色',orange:'オレンジ',red:'赤',purple:'紫',sky:'水色',green:'緑'};
     const counts=Object.entries(stats.counts).map(([color,n])=>palette[color]+n+'件').join(' / ');
-    $('color-status').textContent='色取得 '+live.withColor+' / '+liveCards.filter(c=>c&&!c.closed).length+'件（API）'+(stats.withColor>live.withColor?' ＋JSON補完 '+(stats.withColor-live.withColor)+'件':'')+(counts?'｜'+counts:'')+'｜V1.5.0';
+    $('color-status').textContent='色取得 '+live.withColor+' / '+liveCards.filter(c=>c&&!c.closed).length+'件（API）'+(stats.withColor>live.withColor?' ＋JSON補完 '+(stats.withColor-live.withColor)+'件':'')+(counts?'｜'+counts:'')+'｜V1.6.0';
     $('color-status').title='取得経路：'+sources.join(' → ')+'｜カバー項目あり '+live.coverField+'件';
     $('color-map').textContent=stats.mappings.map(m=>m.name+'：'+m.people.join('・')+(m.people.length>1?'（重複・色判定保留）':'')).join(' / ') || '色の対応なし';
     $('color-import').hidden=preview;
@@ -155,7 +231,7 @@
     refreshRestControls();
     if (!preview && liveCards.length && !live.withColor) {
       notice(snapshot.length ? 'APIから色を取得できないため、'+snapshotTime+'に読み込んだボードJSONの色を補完しています。色を変更した場合は最新JSONを再読込してください。' :
-        (appKey?'カバー色が0件です。RESTの接続状況を確認してください。':'カバー色が0件です。「色取得設定」で初回のみAPIキーを登録すると、自動取得できます。'));
+        (appKey?'カバー色が0件です。未認証の場合は「認証を完了」でトークンを登録してください。':'カバー色が0件です。「色取得設定」で初回のみAPIキーを登録すると、自動取得できます。'));
     } else if(snapshot.length) {
       notice('最新のAPI色情報を優先し、不足分は'+snapshotTime+'に読み込んだJSONで補完しています。');
     } else notice(preview?'プレビュー：架空データで操作を確認できます。':'');
