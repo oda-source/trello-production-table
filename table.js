@@ -171,7 +171,7 @@
       let data;
       if (preview) data=previewData();
       else if (t) {
-        const [b,l,c] = await Promise.all([t.board('id','name','members','labels'),t.lists('id','name'),t.cards('id','name','idList','labels','members','due','dueComplete','closed','url','shortLink')]);
+        const [b,l,c] = await Promise.all([t.board('id','name','members','labels'),t.lists('id','name'),t.cards('id','name','idList','labels','members','due','dueComplete','closed','url','shortLink','cover')]);
         data={board:b,lists:l,cards:c};
       } else throw new Error('SDK unavailable');
       board=data.board||{}; lists=Array.isArray(data.lists)?data.lists:[]; cards=Array.isArray(data.cards)?data.cards:[];

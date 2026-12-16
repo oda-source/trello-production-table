@@ -34,7 +34,7 @@
     const base = text.slice(0, -suffix.length).trim();
     return base ? 'person:' + base : '';
   }
-  function assigneeRoster(lists = []) {
+  function assigneeRoster(lists = [], cards = []) {
     const people = new Map(), listKeys = new Map();
     for (const list of lists || []) {
       if (!list || !list.id || list.closed) continue;
@@ -44,7 +44,19 @@
       if (!people.has(key)) people.set(key, {value: key, name, count: 0});
       listKeys.set(list.id, key);
     }
-    return {people, listKeys};
+    // Learn from covers in personal lists, including excluded schedule cards.
+    const colorOwners = new Map();
+    const learn = (color, key) => {
+      color = normalize(color);
+      if (!color || !key) return;
+      if (!colorOwners.has(color)) colorOwners.set(color, new Set());
+      colorOwners.get(color).add(key);
+    };
+    for (const card of cards || []) {
+      if (!card || card.closed) continue;
+      learn(card.cover?.color, listKeys.get(card.idList));
+    }
+    return {people, listKeys, colorOwners};
   }
   function assignees(card, byId = new Map(), roster = assigneeRoster()) {
     const names = new Map();
@@ -56,13 +68,17 @@
       const label = resolveLabel(value, byId);
       add(personKey(label.name, '様'));
     }
+    if (!names.size) {
+      const owners = roster.colorOwners?.get(normalize(card.cover?.color));
+      if (owners?.size === 1) add([...owners][0]);
+    }
     return names;
   }
   function activeCards(cards, terms = DEFAULT_EXCLUSIONS) {
     return (cards || []).filter(c => c && c.id && !c.closed && !excluded(c.name, terms));
   }
   function assigneeOptions(cards, byId = new Map(), terms = DEFAULT_EXCLUSIONS, lists = []) {
-    const roster = assigneeRoster(lists);
+    const roster = assigneeRoster(lists, cards);
     let unassigned = 0;
     for (const card of activeCards(cards, terms)) {
       const names = assignees(card, byId, roster);
@@ -75,7 +91,7 @@
     const s = sanitizeState(state);
     const queries = normalize(s.search).split(/\s+/).filter(Boolean);
     const active = activeCards(cards, terms);
-    const roster = assigneeRoster(lists);
+    const roster = assigneeRoster(lists, cards);
     const rows = active.filter(c => {
       if ((s.list && c.idList !== s.list) || !queries.every(q => normalize(c.name).includes(q))) return false;
       if (!s.assignee) return true;
