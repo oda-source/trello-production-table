@@ -16,7 +16,7 @@
   let appKey=R.readKey(keyStores);
   const t = !preview && window.TrelloPowerUp ? window.TrelloPowerUp.iframe(appKey?{appKey,appName:'制作カード一覧'}:{}) : null;
   let restClient=null, sessionToken='', restMessage='', restNeedsAuth=!!appKey, authBusy=false, restColorCount=0, restMatched=0;
-  let authLoaded=false, authPersistence='', storedMember='';
+  let authLoaded=false, authPersistence='', storedMember='', restSucceeded=false;
   const bounded=(work,ms=7000)=>new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(new Error('timeout')),ms);
     Promise.resolve(work).then(v=>{clearTimeout(timer);resolve(v);},e=>{clearTimeout(timer);reject(e);});
@@ -87,7 +87,9 @@
     try {const m=t?.getContext()?.member;return typeof m==='string'?m:m?.id||'';}catch(_){return '';}
   }
   function refreshRestControls() {
-    $('rest-settings').hidden=preview||!t;
+    // Keep the ordinary toolbar clean once REST authorization has been saved
+    // and verified. On failure or expiry, make setup available again.
+    $('rest-settings').hidden=preview||!t||(restSucceeded && !restNeedsAuth && authPersistence==='本人専用保存済み');
     $('rest-auth').hidden=preview||!appKey||(!restNeedsAuth&&!!sessionToken);
     $('rest-auth').disabled=authBusy||!ready;
     $('rest-status').textContent=preview?'':(restMessage||(!appKey?'REST未設定':'REST接続確認中'))+(authPersistence?'｜'+authPersistence:'');
@@ -179,6 +181,7 @@
     finally{authBusy=false;$('token-save').disabled=false;refreshRestControls();}
   });
   function applyRestResult(data,remote) {
+    restSucceeded=true;
     const ids=new Set((data.cards||[]).map(c=>c.id));
     const matched=remote.filter(c=>ids.has(c.id));
     restMatched=matched.length;restColorCount=matched.filter(c=>P.coverColor(c)).length;
@@ -190,7 +193,7 @@
     return {...data,cards:merged,sources:newSources};
   }
   async function getRestColors(data) {
-    restMatched=0;restColorCount=0;
+    restMatched=0;restColorCount=0;restSucceeded=false;
     await readPrivateAuth();
     const member=memberId();
     if(storedMember&&storedMember!==member){sessionToken='';storedMember='';authPersistence='';authLoaded=false;await readPrivateAuth();}
@@ -223,10 +226,14 @@
     const live=P.colorStats(liveCards,lists,labelMap());
     const palette={pink:'ピンク',yellow:'黄色',lime:'黄緑',blue:'青',black:'灰色',orange:'オレンジ',red:'赤',purple:'紫',sky:'水色',green:'緑'};
     const counts=Object.entries(stats.counts).map(([color,n])=>palette[color]+n+'件').join(' / ');
-    $('color-status').textContent='色取得 '+live.withColor+' / '+liveCards.filter(c=>c&&!c.closed).length+'件（API）'+(stats.withColor>live.withColor?' ＋JSON補完 '+(stats.withColor-live.withColor)+'件':'')+(counts?'｜'+counts:'')+'｜V1.6.0';
+    $('color-status').textContent='色取得 '+live.withColor+' / '+liveCards.filter(c=>c&&!c.closed).length+'件（API）'+(stats.withColor>live.withColor?' ＋JSON補完 '+(stats.withColor-live.withColor)+'件':'')+(counts?'｜'+counts:'')+'｜V1.6.1';
     $('color-status').title='取得経路：'+sources.join(' → ')+'｜カバー項目あり '+live.coverField+'件';
     $('color-map').textContent=stats.mappings.map(m=>m.name+'：'+m.people.join('・')+(m.people.length>1?'（重複・色判定保留）':'')).join(' / ') || '色の対応なし';
-    $('color-import').hidden=preview;
+    const total=liveCards.filter(c=>c&&!c.closed).length;
+    const automaticColors=total===0||live.withColor>=total||(restSucceeded&&restMatched>=total&&live.withColor>0);
+    // A successful REST read may legitimately return some cards with no cover.
+    // Offer JSON only when the live source is incomplete, not during normal use.
+    $('color-import').hidden=preview||automaticColors;
     $('color-clear').hidden=!snapshot.length;
     refreshRestControls();
     if (!preview && liveCards.length && !live.withColor) {
