@@ -9,7 +9,20 @@
     return x;
   };
   const preview = document.documentElement.hasAttribute('data-preview');
-  const t = !preview && window.TrelloPowerUp ? window.TrelloPowerUp.iframe() : null;
+  const R=window.ProductionRestColors;
+  const keyStores=[];
+  try {keyStores.push(window.localStorage);}catch(_){}
+  try {keyStores.push(window.sessionStorage);}catch(_){}
+  const appKey=R.readKey(keyStores);
+  const t = !preview && window.TrelloPowerUp ? window.TrelloPowerUp.iframe(appKey?{appKey,appName:'制作カード一覧'}:{}) : null;
+  let restClient=null, sessionToken='', restMessage='', restNeedsAuth=!!appKey, authBusy=false, restColorCount=0, restMatched=0;
+  const bounded=(work,ms=7000)=>new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(new Error('timeout')),ms);
+    Promise.resolve(work).then(v=>{clearTimeout(timer);resolve(v);},e=>{clearTimeout(timer);reject(e);});
+  });
+  let restInit=null;
+  if(t&&appKey) restInit=bounded(Promise.resolve().then(()=>t.getRestApi())).then(client=>{restClient=client;return client;}).catch(()=>null);
+
   const KEY = 'productionTableViewV1';
   let cards = [], lists = [], board = {}, state = P.sanitizeState(null), ready = false;
   let liveCards = [], snapshot = [], snapshotTime = '', sources = [];
@@ -69,19 +82,80 @@
   function labelMap() {
     return new Map((board.labels || []).filter(l => l && typeof l === 'object').map(l => [l.id,l]));
   }
+  function refreshRestControls() {
+    $('rest-settings').hidden=preview||!t;
+    $('rest-auth').hidden=preview||!appKey||!restNeedsAuth;
+    $('rest-auth').disabled=authBusy||!restClient;
+    $('rest-status').textContent=preview?'':restMessage || (!appKey?'REST未設定':'REST接続確認中');
+  }
+  $('rest-settings').addEventListener('click',()=>{
+    $('rest-key').value=appKey; $('rest-setting-message').textContent=''; $('rest-dialog').showModal();
+  });
+  $('rest-close').addEventListener('click',()=>$('rest-dialog').close());
+  $('rest-save').addEventListener('click',()=>{
+    const key=$('rest-key').value.trim();
+    if(!R.validKey(key)) { $('rest-setting-message').textContent='32桁のAPIキーを入力してください。';return; }
+    if(!R.saveKey(key,keyStores)) {$('rest-setting-message').textContent='ブラウザの保存が許可されていないため、設定できませんでした。';return;}
+    saveNow().finally(()=>window.location.reload());
+  });
+  $('rest-reset').addEventListener('click',async()=>{
+    if(restClient) {try{await restClient.clearToken();}catch(_){}}
+    sessionToken='';R.removeKey(keyStores);await saveNow();window.location.reload();
+  });
+  $('rest-auth').addEventListener('click',()=>{
+    if(!restClient||authBusy)return;
+    authBusy=true;restMessage='Trelloの認証画面を確認してください。';refreshRestControls();
+    // Begin the consent popup directly inside the real user click.
+    let result;
+    try {result=restClient.authorize({scope:'read',expiration:'never'});}
+    catch(_){result=Promise.reject(new Error('authorization'));}
+    Promise.resolve(result).then(async token=>{
+      if(typeof token==='string'&&token)sessionToken=token;
+      if(!sessionToken) sessionToken=await restClient.getToken()||'';
+      if(!sessionToken)throw new Error('no token');
+      restNeedsAuth=false;restMessage='REST認証済み・色情報取得中';await refresh();
+    }).catch(()=>{restNeedsAuth=true;restMessage='認証が完了しませんでした。許可されたオリジンとポップアップを確認してください。';})
+      .finally(()=>{authBusy=false;refreshRestControls();});
+  });
+  async function getRestColors(data) {
+    restMatched=0;restColorCount=0;
+    if(!appKey) {restMessage='REST未設定';return data;}
+    const client=restClient||await restInit;
+    if(!client) {restNeedsAuth=true;restMessage='RESTクライアント初期化失敗。APIキーを確認してください。';return data;}
+    let token=sessionToken;
+    if(!token) {try{token=await bounded(client.getToken());}catch(_){}}
+    if(!token) {restNeedsAuth=true;restMessage='REST未認証：色取得を許可してください。';return data;}
+    try {
+      const remote=await R.fetchCovers(data.board.id,appKey,token);
+      const ids=new Set((data.cards||[]).map(c=>c.id));
+      const matched=remote.filter(c=>ids.has(c.id));
+      restMatched=matched.length;
+      restColorCount=matched.filter(c=>P.coverColor(c)).length;
+      const merged=R.mergeAuthoritative(data.cards,matched);
+      restNeedsAuth=false;
+      restMessage='REST取得 '+restColorCount+'色 / '+restMatched+'カード';
+      if(!restMatched&&data.cards?.length)restMessage+='（対象カードのcover項目を取得できません）';
+      return {...data,cards:merged,sources:[...(data.sources||[]),'REST /board/cards']};
+    }catch(e){
+      restNeedsAuth=e?.status===401||e?.status===403;
+      if(e?.status===401)sessionToken='';
+      restMessage=R.errorMessage(e);return data;
+    }
+  }
   function showColorStatus() {
     const stats=P.colorStats(cards,lists,labelMap());
     const live=P.colorStats(liveCards,lists,labelMap());
     const palette={pink:'ピンク',yellow:'黄色',lime:'黄緑',blue:'青',black:'灰色',orange:'オレンジ',red:'赤',purple:'紫',sky:'水色',green:'緑'};
     const counts=Object.entries(stats.counts).map(([color,n])=>palette[color]+n+'件').join(' / ');
-    $('color-status').textContent='色取得 '+live.withColor+' / '+liveCards.filter(c=>c&&!c.closed).length+'件（API）'+(stats.withColor>live.withColor?' ＋JSON補完 '+(stats.withColor-live.withColor)+'件':'')+(counts?'｜'+counts:'')+'｜V1.4.0';
+    $('color-status').textContent='色取得 '+live.withColor+' / '+liveCards.filter(c=>c&&!c.closed).length+'件（API）'+(stats.withColor>live.withColor?' ＋JSON補完 '+(stats.withColor-live.withColor)+'件':'')+(counts?'｜'+counts:'')+'｜V1.5.0';
     $('color-status').title='取得経路：'+sources.join(' → ')+'｜カバー項目あり '+live.coverField+'件';
     $('color-map').textContent=stats.mappings.map(m=>m.name+'：'+m.people.join('・')+(m.people.length>1?'（重複・色判定保留）':'')).join(' / ') || '色の対応なし';
     $('color-import').hidden=preview;
     $('color-clear').hidden=!snapshot.length;
+    refreshRestControls();
     if (!preview && liveCards.length && !live.withColor) {
       notice(snapshot.length ? 'APIから色を取得できないため、'+snapshotTime+'に読み込んだボードJSONの色を補完しています。色を変更した場合は最新JSONを再読込してください。' :
-        'Trello APIからカバー色が0件でした。右の「色データ読込」で、同じボードのJSONエクスポートから色を補完できます。');
+        (appKey?'カバー色が0件です。RESTの接続状況を確認してください。':'カバー色が0件です。「色取得設定」で初回のみAPIキーを登録すると、自動取得できます。'));
     } else if(snapshot.length) {
       notice('最新のAPI色情報を優先し、不足分は'+snapshotTime+'に読み込んだJSONで補完しています。');
     } else notice(preview?'プレビュー：架空データで操作を確認できます。':'');
@@ -213,6 +287,7 @@
       if (preview) data=previewData();
       else if (t) {
         data=await P.fetchBoardCards(t);
+        data=await getRestColors(data);
       } else throw new Error('SDK unavailable');
       if (board.id && board.id!==data.board?.id) { snapshot=[]; snapshotTime=''; }
       board=data.board||{}; lists=Array.isArray(data.lists)?data.lists:[]; liveCards=Array.isArray(data.cards)?data.cards:[]; sources=data.sources||['preview']; cards=P.mergeCoverColors(liveCards,snapshot);
@@ -226,6 +301,7 @@
     } finally { refreshing=false; $('refresh').disabled=false; if(queued){queued=false;refresh();} }
   }
   $('refresh').addEventListener('click',refresh);
+  refreshRestControls();
   if(t){ t.render(refresh); theme(); }
   else refresh();
 })();

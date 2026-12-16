@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>制作カード一覧</title><link rel="stylesheet" href="table.css?v=1.4.0"></head><body>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>制作カード一覧</title><link rel="stylesheet" href="table.css?v=1.5.0"></head><body>
 <main id="app">
   <div class="toolbar">
     <label class="search"><span class="sr-only">カード名・管理番号検索</span><input id="search" type="search" placeholder="カード名・管理番号を検索" maxlength="150" autocomplete="off"></label>
@@ -7,18 +7,30 @@
     <label class="assignee-filter"><span class="sr-only">担当者絞り込み</span><select id="assignee" title="担当者リスト・様ラベル・カバー色で判定（件数は制作カード全体）"><option value="">すべての担当者</option></select></label>
     <div class="sort" aria-label="並べ替え順"><button type="button" id="asc" aria-pressed="true">昇順 ↑</button><button type="button" id="desc" aria-pressed="false">降順 ↓</button></div>
     <button type="button" id="refresh" title="カード一覧を再取得">↻ 更新</button>
+    <button type="button" id="rest-auth" hidden>色取得を許可</button>
+    <button type="button" id="rest-settings" hidden>色取得設定</button>
     <button type="button" id="color-import" title="ボードメニュー → 印刷、エクスポート、共有 → JSONをエクスポート。取得したJSONを選択。ファイルは外部に送信しません。" hidden>色データ読込</button>
     <input type="file" id="color-file" accept=".json,application/json" hidden>
     <button type="button" id="color-clear" hidden>補完解除</button>
   </div>
-  <div class="summary"><span id="count" role="status" aria-live="polite">読み込み中…</span><span id="board-name"></span><span id="color-status" role="status"></span><details><summary>色の対応</summary><span id="color-map"></span></details><span class="note">カード名をクリックで開く</span></div>
+  <div class="summary"><span id="count" role="status" aria-live="polite">読み込み中…</span><span id="board-name"></span><span id="color-status" role="status"></span><span id="rest-status" role="status"></span><details><summary>色の対応</summary><span id="color-map"></span></details><span class="note">カード名をクリックで開く</span></div>
   <div id="notice" role="status" hidden></div>
   <div id="scroll" class="scroll" tabindex="0" aria-label="制作カード一覧">
     <table><thead><tr><th id="name-head" scope="col" aria-sort="ascending"><button id="name-sort" type="button">カード名 <span id="arrow">↑</span></button></th><th scope="col">リスト</th><th scope="col">ラベル</th><th scope="col">メンバー</th><th scope="col">期限</th><th scope="col" class="other-tab"><span class="sr-only">別タブ</span></th></tr></thead><tbody id="rows"></tbody></table>
     <p id="empty" hidden>該当する制作カードはありません。</p>
   </div>
-  <footer>除外：外出・休み・出張・件名・校了日・内容確認 <span id="version">v1.4.0</span></footer>
+  <footer>除外：外出・休み・出張・件名・校了日・内容確認 <span id="version">v1.5.0</span></footer>
 </main>
+<dialog id="rest-dialog">
+  <header><strong>カバー色の自動取得設定</strong><button type="button" id="rest-close" aria-label="閉じる">×</button></header>
+  <p><a href="https://trello.com/apps/admin" target="_blank" rel="noopener noreferrer">Trello Power-Up管理画面</a>で「制作カード一覧」→「承認」→「Trello 認証」を開き、APIキーを生成してください。</p>
+  <p>許可されたオリジンに <code>https://oda-source.github.io</code> を追加してください。APIキーだけを入力します（シークレット・トークンは入力不要）。</p>
+  <label for="rest-key">APIキー（32桁）</label>
+  <input id="rest-key" type="password" autocomplete="off" spellcheck="false" maxlength="32" placeholder="APIキーを貼り付け" style="width:100%;margin:6px 0">
+  <p>このブラウザ内にキーを保存します。次に表示される「色取得を許可」でTrelloの読み取り専用認証を行います。現在のボードの色だけを取得し、カードを変更しません。</p>
+  <p id="rest-setting-message" role="status"></p>
+  <div class="toolbar" style="padding:0"><button type="button" id="rest-save">保存して再読み込み</button><button type="button" id="rest-reset">認証情報を解除</button></div>
+</dialog>
 <dialog id="demo-card"><form method="dialog"><header><strong>カード詳細（プレビュー）</strong><button aria-label="閉じる">×</button></header><h2 id="demo-title"></h2><p>実際のTrello内では通常のカードが開きます。</p><button>カードを閉じる</button></form></dialog>
-<script src="https://p.trellocdn.com/power-up.min.js"></script><script src="core.js?v=1.4.0"></script><script src="table.js?v=1.4.0"></script>
+<script src="https://p.trellocdn.com/power-up.min.js"></script><script src="core.js?v=1.5.0"></script><script src="rest-colors.js?v=1.5.0"></script><script src="table.js?v=1.5.0"></script>
 </body></html>
