@@ -12,6 +12,7 @@
   const t = !preview && window.TrelloPowerUp ? window.TrelloPowerUp.iframe() : null;
   const KEY = 'productionTableViewV1';
   let cards = [], lists = [], board = {}, state = P.sanitizeState(null), ready = false;
+  let liveCards = [], snapshot = [], snapshotTime = '', sources = [];
   let storageKey = '', refreshing = false, queued = false, saveTimer, first = true, storageAvailable = false;
   const colors = {green:'#4bce97',yellow:'#f5cd47',orange:'#faa53d',red:'#f87168',purple:'#9f8fef',blue:'#579dff',sky:'#6cc3e0',lime:'#94c748',pink:'#e774bb',black:'#8590a2'};
   function notice(text) { $('notice').hidden = !text; $('notice').textContent = text || ''; }
@@ -68,6 +69,40 @@
   function labelMap() {
     return new Map((board.labels || []).filter(l => l && typeof l === 'object').map(l => [l.id,l]));
   }
+  function showColorStatus() {
+    const stats=P.colorStats(cards,lists,labelMap());
+    const live=P.colorStats(liveCards,lists,labelMap());
+    const palette={pink:'ピンク',yellow:'黄色',lime:'黄緑',blue:'青',black:'灰色',orange:'オレンジ',red:'赤',purple:'紫',sky:'水色',green:'緑'};
+    const counts=Object.entries(stats.counts).map(([color,n])=>palette[color]+n+'件').join(' / ');
+    $('color-status').textContent='色取得 '+live.withColor+' / '+liveCards.filter(c=>c&&!c.closed).length+'件（API）'+(stats.withColor>live.withColor?' ＋JSON補完 '+(stats.withColor-live.withColor)+'件':'')+(counts?'｜'+counts:'')+'｜V1.4.0';
+    $('color-status').title='取得経路：'+sources.join(' → ')+'｜カバー項目あり '+live.coverField+'件';
+    $('color-map').textContent=stats.mappings.map(m=>m.name+'：'+m.people.join('・')+(m.people.length>1?'（重複・色判定保留）':'')).join(' / ') || '色の対応なし';
+    $('color-import').hidden=preview;
+    $('color-clear').hidden=!snapshot.length;
+    if (!preview && liveCards.length && !live.withColor) {
+      notice(snapshot.length ? 'APIから色を取得できないため、'+snapshotTime+'に読み込んだボードJSONの色を補完しています。色を変更した場合は最新JSONを再読込してください。' :
+        'Trello APIからカバー色が0件でした。右の「色データ読込」で、同じボードのJSONエクスポートから色を補完できます。');
+    } else if(snapshot.length) {
+      notice('最新のAPI色情報を優先し、不足分は'+snapshotTime+'に読み込んだJSONで補完しています。');
+    } else notice(preview?'プレビュー：架空データで操作を確認できます。':'');
+  }
+  function applySnapshot() {
+    cards=P.mergeCoverColors(liveCards,snapshot);
+    fillAssignees(); render(); showColorStatus();
+  }
+  $('color-import').addEventListener('click',()=>$('color-file').click());
+  $('color-file').addEventListener('change',async e=>{
+    const file=e.target.files?.[0]; e.target.value='';
+    if (!file) return;
+    try {
+      const data=JSON.parse(await file.text());
+      const result=P.snapshotColors(data,board.id);
+      if (!result.length) throw new Error('JSON内に単色カバーがありません。');
+      snapshot=result; snapshotTime=new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'});
+      applySnapshot();
+    } catch (error) { notice('色データを読み込めませんでした：'+String(error.message||error)); }
+  });
+  $('color-clear').addEventListener('click',()=>{snapshot=[];snapshotTime='';applySnapshot();});
   function fillAssignees() {
     const sel = $('assignee');
     const {options, unassigned} = P.assigneeOptions(cards, labelMap(), P.DEFAULT_EXCLUSIONS, lists);
@@ -132,6 +167,12 @@
         if (url && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
         e.preventDefault(); openCard(c);
       });
+      const cover=P.coverColor(c);
+      if (cover && colors[cover]) {
+        const dot=el('span','tag'); dot.style.marginRight='6px'; dot.style.display='inline-block';
+        const swatch=el('i');swatch.style.setProperty('--dot', colors[cover]);swatch.style.marginRight='0';dot.append(swatch);
+        dot.title='カバー色：'+cover; dot.setAttribute('aria-label','カバー色：'+cover); link.prepend(dot);
+      }
       name.append(link); row.append(name,el('td','',listNames.get(c.idList) || '—'));
       const tagCell=el('td'); appendLabels(tagCell,c,labels); row.append(tagCell);
       const people=el('td'); const group=el('div','members');
@@ -171,14 +212,14 @@
       let data;
       if (preview) data=previewData();
       else if (t) {
-        const [b,l,c] = await Promise.all([t.board('id','name','members','labels'),t.lists('id','name'),t.cards('id','name','idList','labels','members','due','dueComplete','closed','url','shortLink','cover')]);
-        data={board:b,lists:l,cards:c};
+        data=await P.fetchBoardCards(t);
       } else throw new Error('SDK unavailable');
-      board=data.board||{}; lists=Array.isArray(data.lists)?data.lists:[]; cards=Array.isArray(data.cards)?data.cards:[];
+      if (board.id && board.id!==data.board?.id) { snapshot=[]; snapshotTime=''; }
+      board=data.board||{}; lists=Array.isArray(data.lists)?data.lists:[]; liveCards=Array.isArray(data.cards)?data.cards:[]; sources=data.sources||['preview']; cards=P.mergeCoverColors(liveCards,snapshot);
       if (first) await restore();
       const position=first?state.scrollTop:$('scroll').scrollTop;
       fillLists(); fillAssignees(); render(position); first=false; theme();
-      notice(preview?'プレビュー：架空データで操作を確認できます。':'');
+      showColorStatus();
     } catch (_) {
       notice('Trelloから一覧を取得できませんでした。対象ボードのPower-Upから開き、更新ボタンで再試行してください。');
       if(first)$('count').textContent='取得できませんでした';
