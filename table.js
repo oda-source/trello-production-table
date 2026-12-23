@@ -10,6 +10,7 @@
   };
   const preview = document.documentElement.hasAttribute('data-preview');
   const R=window.ProductionRestColors;
+  const C=window.ProductionSharedColors;
   const keyStores=[];
   try {keyStores.push(window.localStorage);}catch(_){}
   try {keyStores.push(window.sessionStorage);}catch(_){}
@@ -27,6 +28,8 @@
   const KEY = 'productionTableViewV1';
   let cards = [], lists = [], board = {}, state = P.sanitizeState(null), ready = false;
   let liveCards = [], snapshot = [], snapshotTime = '', sources = [];
+  let shared=null, sharedError='', sharedCoverage=0, sharedAdded=0, restKnown=new Set();
+  let sharedBoardId='';
   let storageKey = '', refreshing = false, queued = false, saveTimer, first = true, storageAvailable = false;
   const colors = {green:'#4bce97',yellow:'#f5cd47',orange:'#faa53d',red:'#f87168',purple:'#9f8fef',blue:'#579dff',sky:'#6cc3e0',lime:'#94c748',pink:'#e774bb',black:'#8590a2'};
   function notice(text) { $('notice').hidden = !text; $('notice').textContent = text || ''; }
@@ -89,10 +92,11 @@
   function refreshRestControls() {
     // Keep the ordinary toolbar clean once REST authorization has been saved
     // and verified. On failure or expiry, make setup available again.
-    $('rest-settings').hidden=preview||!t||(restSucceeded && !restNeedsAuth && authPersistence==='本人専用保存済み');
+    const sharedOnly=!!shared&&!appKey;
+    $('rest-settings').hidden=preview||!t||sharedOnly||(restSucceeded && !restNeedsAuth && authPersistence==='本人専用保存済み');
     $('rest-auth').hidden=preview||!appKey||(!restNeedsAuth&&!!sessionToken);
     $('rest-auth').disabled=authBusy||!ready;
-    $('rest-status').textContent=preview?'':(restMessage||(!appKey?'REST未設定':'REST接続確認中'))+(authPersistence?'｜'+authPersistence:'');
+    $('rest-status').textContent=preview?'':sharedOnly?'ボード共有を利用中（API設定不要）':(restMessage||(!appKey?'共有待ち':'REST接続確認中'))+(authPersistence?'｜'+authPersistence:'');
   }
   async function clearPrivateAuth() {
     if(!t||!memberId())return false;
@@ -105,14 +109,14 @@
   async function readPrivateAuth() {
     if(authLoaded)return;
     authLoaded=true;
-    const member=memberId();if(!t||!member)return;
+    const member=memberId();if(!t||!member){authLoaded=false;return;}
     try {
       const record=R.authRecord(await bounded(t.get('member','private',R.AUTH_RECORD,null)),appKey,member);
       if(record){
         appKey=record.key;sessionToken=record.token;storedMember=member;authPersistence='本人専用保存済み';
         R.saveKey(appKey,keyStores);
       }
-    }catch(_){}
+    }catch(_){authLoaded=false;}
   }
   async function persistToken(token) {
     const member=memberId();
@@ -157,6 +161,7 @@
   $('token-dialog').addEventListener('close',()=>$('rest-token').value='');
   $('token-save').addEventListener('click',async()=>{
     if(authBusy)return;
+    if(refreshing){$('token-message').textContent='一覧の更新が終わってから接続してください。';return;}
     const token=$('rest-token').value.trim();
     if(!R.validToken(token)){$('token-message').textContent='Trelloの認証画面に表示された長いトークンを入力してください。';return;}
     if(token===appKey){$('token-message').textContent='APIキーではなく、Trelloの許可後に発行されたトークンを入力してください。';return;}
@@ -172,13 +177,14 @@
       if(board.id!==b||memberId()!==member){sessionToken='';storedMember='';throw new Error('context changed');}
       $('token-dialog').close();
       restMessage='REST認証済み';
-      applyRestResult({board,lists,cards:liveCards,sources},remote);
-      cards=P.mergeCoverColors(liveCards,snapshot);
+      const data=applyRestResult({board,lists,cards:liveCards,sources},remote);
+      await syncShared(data);
+      setLiveData(data);
       fillAssignees();render();showColorStatus();
       // Read back from the API again on the next regular refresh.
       if(!saved)notice('色情報は取得できましたが、Trelloの本人専用保存を確認できません。現在の一覧のみ有効です。');
     }catch(e){$('token-message').textContent=R.errorMessage(e);restNeedsAuth=true;}
-    finally{authBusy=false;$('token-save').disabled=false;refreshRestControls();}
+    finally{authBusy=false;$('token-save').disabled=false;refreshRestControls();if(queued&&!refreshing){queued=false;refresh();}}
   });
   function applyRestResult(data,remote) {
     restSucceeded=true;
@@ -189,8 +195,8 @@
     restMessage='REST取得 '+restColorCount+'色 / '+restMatched+'カード';
     if(!restMatched&&data.cards?.length)restMessage+='（cover項目なし）';
     const newSources=[...(data.sources||[]),'REST /board/cards'];
-    liveCards=merged;sources=newSources;
-    return {...data,cards:merged,sources:newSources};
+    return {...data,cards:merged,sources:newSources,restKnown:matched.map(c=>c.id),
+      sharedCandidate:C.build(data.board.id,data.cards,matched,P.coverColor)};
   }
   async function getRestColors(data) {
     restMatched=0;restColorCount=0;restSucceeded=false;
@@ -221,30 +227,79 @@
       restMessage=R.errorMessage(e);return data;
     }
   }
+  async function syncShared(data) {
+    if(preview||!t||!data.board?.id)return;
+    const bid=data.board.id;
+    if(sharedBoardId!==bid){shared=null;sharedBoardId=bid;}
+    sharedError='';
+    try {
+      const raw=await bounded(t.get('board','shared',C.KEY,null));
+      shared=C.read(raw,bid);
+      if(raw&&!shared)sharedError='共有色データを確認できません。';
+    }catch(_){sharedError='共有色の読込に失敗しました。';}
+    const next=data.sharedCandidate;
+    if(!next){
+      if(restSucceeded&&restMatched<(data.cards||[]).filter(c=>c&&!c.closed).length)
+        sharedError='REST取得が一部のみのため、前回の共有色を維持しています。';
+      return;
+    }
+    if(!C.shouldWrite(next,shared?.record))return;
+    try {
+      if(typeof t.memberCanWriteToModel==='function'&&!(await bounded(Promise.resolve(t.memberCanWriteToModel('board')))))
+        throw new Error('permission');
+      await bounded(t.set('board','shared',C.KEY,next));
+      const saved=C.read(await bounded(t.get('board','shared',C.KEY,null)),bid);
+      if(!saved||saved.record.at<next.at||saved.record.rows!==next.rows)throw new Error('verification');
+      shared=saved;sharedError='';
+    }catch(_){
+      sharedError='共有色の保存を確認できません。ボードの編集権限・保存容量・通信状態を確認してください。';
+    }
+  }
+  function mergeDisplayColors() {
+    const result=C.apply(liveCards,shared,restKnown,P.coverColor);
+    sharedCoverage=result.coverage;sharedAdded=result.added;
+    cards=P.mergeCoverColors(result.cards,snapshot.filter(c=>!result.known.has(c.id)));
+  }
+  function setLiveData(data) {
+    board=data.board||{};lists=Array.isArray(data.lists)?data.lists:[];
+    liveCards=Array.isArray(data.cards)?data.cards:[];sources=data.sources||['preview'];
+    restKnown=new Set(data.restKnown||[]);
+    mergeDisplayColors();
+  }
+  function sharedTime() {
+    return shared?new Intl.DateTimeFormat('ja-JP',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(shared.record.at)):'';
+  }
   function showColorStatus() {
     const stats=P.colorStats(cards,lists,labelMap());
     const live=P.colorStats(liveCards,lists,labelMap());
     const palette={pink:'ピンク',yellow:'黄色',lime:'黄緑',blue:'青',black:'灰色',orange:'オレンジ',red:'赤',purple:'紫',sky:'水色',green:'緑'};
     const counts=Object.entries(stats.counts).map(([color,n])=>palette[color]+n+'件').join(' / ');
-    $('color-status').textContent='色取得 '+live.withColor+' / '+liveCards.filter(c=>c&&!c.closed).length+'件（API）'+(stats.withColor>live.withColor?' ＋JSON補完 '+(stats.withColor-live.withColor)+'件':'')+(counts?'｜'+counts:'')+'｜V1.6.1';
-    $('color-status').title='取得経路：'+sources.join(' → ')+'｜カバー項目あり '+live.coverField+'件';
-    $('color-map').textContent=stats.mappings.map(m=>m.name+'：'+m.people.join('・')+(m.people.length>1?'（重複・色判定保留）':'')).join(' / ') || '色の対応なし';
     const total=liveCards.filter(c=>c&&!c.closed).length;
-    const automaticColors=total===0||live.withColor>=total||(restSucceeded&&restMatched>=total&&live.withColor>0);
-    // A successful REST read may legitimately return some cards with no cover.
-    // Offer JSON only when the live source is incomplete, not during normal use.
-    $('color-import').hidden=preview||automaticColors;
+    const manualAdded=Math.max(0,stats.withColor-live.withColor-sharedAdded);
+    const sharedLabel=shared?'｜共有 '+sharedCoverage+'/'+total+'カード（色補完 '+sharedAdded+'件・'+sharedTime()+'確認）':'';
+    $('color-status').textContent='色取得 '+live.withColor+' / '+total+'件（API）'+sharedLabel+(manualAdded?' ＋JSON補完 '+manualAdded+'件':'')+(counts?'｜'+counts:'')+'｜V1.7.0';
+    $('color-status').title='取得経路：'+sources.join(' → ')+(shared?' → ボード共有':'')+'｜カバー項目あり '+live.coverField+'件';
+    $('color-map').textContent=stats.mappings.map(m=>m.name+'：'+m.people.join('・')+(m.people.length>1?'（重複・色判定保留）':'')).join(' / ') || '色の対応なし';
+    const automaticColors=total===0||live.withColor>=total||(restSucceeded&&restMatched>=total)||(shared&&sharedCoverage>=total);
+    $('color-import').hidden=preview||automaticColors||!!shared;
     $('color-clear').hidden=!snapshot.length;
     refreshRestControls();
-    if (!preview && liveCards.length && !live.withColor) {
-      notice(snapshot.length ? 'APIから色を取得できないため、'+snapshotTime+'に読み込んだボードJSONの色を補完しています。色を変更した場合は最新JSONを再読込してください。' :
-        (appKey?'カバー色が0件です。未認証の場合は「認証を完了」でトークンを登録してください。':'カバー色が0件です。「色取得設定」で初回のみAPIキーを登録すると、自動取得できます。'));
-    } else if(snapshot.length) {
-      notice('最新のAPI色情報を優先し、不足分は'+snapshotTime+'に読み込んだJSONで補完しています。');
-    } else notice(preview?'プレビュー：架空データで操作を確認できます。':'');
+    if(preview)notice('プレビュー：架空データで操作を確認できます。');
+    else if(sharedError)notice(sharedError);
+    else if(!restSucceeded&&shared&&sharedCoverage<total)
+      notice('未同期のカードが '+(total-sharedCoverage)+'件あります。認証済みの利用者がこのボードの制作カード一覧を更新すると共有されます。');
+    else if(!restSucceeded&&shared&&Date.now()-shared.record.at>C.STALE_MS)
+      notice('共有色は '+sharedTime()+' 時点の情報です。色が変更されている場合は認証済みの利用者が一覧を更新してください。');
+    else if(!shared&&!restSucceeded&&liveCards.length&&!live.withColor)
+      notice(snapshot.length?'JSONの色を補完しています。最新色の共有には認証済みの利用者による更新が必要です。':
+        (appKey?'色の共有には、認証済みの利用者が一覧を更新してください。認証する場合は「認証を完了」で登録できます。':'共有色はまだありません。認証済みの利用者がこのボードの一覧を開いて更新すると、他の利用者はAPI設定なしで使えます。'));
+    else if(!automaticColors&&!restSucceeded&&!shared&&liveCards.length)
+      notice('一部の色情報は未取得です。認証済みの利用者が一覧を更新すると共有されます。');
+    else if(manualAdded)notice('不足分は読み込んだJSONの色で補完しています。');
+    else notice('');
   }
   function applySnapshot() {
-    cards=P.mergeCoverColors(liveCards,snapshot);
+    mergeDisplayColors();
     fillAssignees(); render(); showColorStatus();
   }
   $('color-import').addEventListener('click',()=>$('color-file').click());
@@ -363,7 +418,7 @@
     '12/2PM外出','12/14休み','12/2-4出張','件名','校了日','hhms→内容確認','4K960AA_サンプルA','4K588AA_サンプルB','4K552AA_サンプルC','2K181AA_サンプルD','4K257XX_サンプルE','6K865_サンプルF','4K9AA_サンプルG','4K10AA_サンプルH','表紙_A4','ウラ表紙_A4','挨拶状_A4','QR添付カード','桜特集ページ扉_A3'
   ].map((name,i)=>({id:`demo${i}`,name,idList:i<6?'c':i===6?'p1':i===7?'p2':i%2?'a':'b',closed:false,labels:i>5?[{name:'制作',color:'blue'},{name:'sample-a',color:'green'},...(i%5===0||i===6?[]:[{name:['佐藤様','田中様','鈴木様'][i%3],color:'black'}]),...(i===9?[{name:'佐藤様',color:'black'}]:[])]:[],members:i>5?[{fullName:'担当者A'}]:[],due:i===7?'2027-01-05T03:00:00Z':null,dueComplete:false}))});
   async function refresh() {
-    if (refreshing) { queued=true; return; }
+    if (refreshing||authBusy) { queued=true; return; }
     refreshing=true; $('refresh').disabled=true;
     try {
       let data;
@@ -371,9 +426,10 @@
       else if (t) {
         data=await P.fetchBoardCards(t);
         data=await getRestColors(data);
+        await syncShared(data);
       } else throw new Error('SDK unavailable');
       if (board.id && board.id!==data.board?.id) { snapshot=[]; snapshotTime=''; }
-      board=data.board||{}; lists=Array.isArray(data.lists)?data.lists:[]; liveCards=Array.isArray(data.cards)?data.cards:[]; sources=data.sources||['preview']; cards=P.mergeCoverColors(liveCards,snapshot);
+      setLiveData(data);
       if (first) await restore();
       const position=first?state.scrollTop:$('scroll').scrollTop;
       fillLists(); fillAssignees(); render(position); first=false; theme();
@@ -385,6 +441,11 @@
   }
   $('refresh').addEventListener('click',refresh);
   refreshRestControls();
-  if(t){ t.render(refresh); theme(); }
+  if(t){
+    t.render(refresh);theme();
+    // An open list refreshes periodically; no background service or shared token.
+    const poll=setInterval(()=>{if(!document.hidden&&!refreshing&&!authBusy)refresh();},60000);
+    window.addEventListener('pagehide',()=>clearInterval(poll),{once:true});
+  }
   else refresh();
 })();
